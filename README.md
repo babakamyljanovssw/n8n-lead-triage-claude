@@ -2,6 +2,8 @@
 
 An n8n workflow that qualifies inbound real-estate leads with Claude in about 4 seconds, plus a 50-lead labelled test set and a runner that scores the live workflow against it.
 
+![The workflow in n8n: two entry points (form and API), Claude with a JSON schema, priority routing, and an eval path that answers without saving](docs/workflow.png)
+
 **Result on the 50 labelled leads:** 50/50 priorities correct, 49/50 intents correct, 0 guessed budgets or timelines, 0 invented prices, 50/50 valid JSON. Median 4.1 s per lead. [Full report](eval/results/latest.md).
 
 ## What it does
