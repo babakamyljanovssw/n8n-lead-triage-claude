@@ -1,0 +1,295 @@
+{
+  "name": "AI Lead Triage (Claude)",
+  "nodes": [
+    {
+      "id": "eb022b1f-132f-4963-9c52-7cf5f399186d",
+      "name": "Lead Enquiry Form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.8,
+      "position": [0, 288],
+      "parameters": {
+        "formTitle": "Find your next home",
+        "formDescription": "Tell us what you are looking for and an agent will get back to you. (Demo: Claude qualifies the lead and drafts the reply instantly.)",
+        "formFields": {
+          "values": [
+            { "fieldLabel": "Full name", "fieldName": "name", "fieldType": "text", "requiredField": true },
+            { "fieldLabel": "Email", "fieldName": "email", "fieldType": "email", "requiredField": true },
+            {
+              "fieldLabel": "I want to",
+              "fieldName": "looking_for",
+              "fieldType": "dropdown",
+              "requiredField": true,
+              "fieldOptions": { "values": [{ "option": "Buy" }, { "option": "Sell" }, { "option": "Rent" }, { "option": "Invest" }, { "option": "Not sure yet" }] }
+            },
+            { "fieldLabel": "Your message", "fieldName": "message", "fieldType": "textarea", "requiredField": true, "placeholder": "e.g. Looking for a 2-bed condo near downtown, budget around $700k, moving in spring" }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": { "path": "lead-triage", "buttonLabel": "Send enquiry", "ignoreBots": true }
+      },
+      "webhookId": "efcd4538-cedb-4bbc-b008-e983ce7734e6"
+    },
+    {
+      "id": "a09618c7-7375-4202-b408-74eb6b7d800d",
+      "name": "Lead API",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.3,
+      "position": [0, 560],
+      "parameters": { "httpMethod": "POST", "path": "lead-triage-api", "responseMode": "responseNode", "options": {} },
+      "webhookId": "f3167040-e7e8-4f10-a179-25a272708fec"
+    },
+    {
+      "id": "8471bd3c-94d9-46bb-aff1-ce946be65835",
+      "name": "Normalize Lead",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [272, 416],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            { "id": "lead-name", "name": "lead_name", "value": "={{ ($json.name ?? $json.body?.name ?? \"\").trim() }}", "type": "string" },
+            { "id": "lead-email", "name": "lead_email", "value": "={{ ($json.email ?? $json.body?.email ?? \"\").trim().toLowerCase() }}", "type": "string" },
+            { "id": "lead-looking", "name": "looking_for", "value": "={{ $json.looking_for ?? $json.body?.looking_for ?? \"Not sure yet\" }}", "type": "string" },
+            { "id": "lead-message", "name": "message", "value": "={{ ($json.message ?? $json.body?.message ?? \"\").trim() }}", "type": "string" },
+            { "id": "lead-source", "name": "source", "value": "={{ $json.body ? String($json.body.source ?? \"api\") : \"form\" }}", "type": "string" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "a2318d65-a1d4-4669-a887-406a0e057cd3",
+      "name": "Qualify Lead with Claude",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [496, 416],
+      "parameters": {
+        "promptType": "define",
+        "text": "=Today's date: {{ $now.toFormat('cccc d LLLL yyyy') }}\nLead name: {{ $json.lead_name }}\nWants to: {{ $json.looking_for }}\nMessage:\n{{ $json.message }}",
+        "hasOutputParser": true,
+        "messages": {
+          "messageValues": [
+            {
+              "type": "SystemMessagePromptTemplate",
+              "message": "You qualify inbound real-estate leads for a busy agent. Extract intent, budget, area and timeline (use \"unknown\" when not stated, never guess). Score 1-10 and set priority:\n- hot (8-10): clear budget or pre-approval AND a timeline within 3 months, or a seller ready to list.\n- warm (4-7): real interest but missing budget or timeline.\n- cold (1-3): browsing, vague, far-off, or off-topic/spam.\nMeasure every timeline against today's date, which is given with each lead. A named month or date counts as within 3 months only if it falls no more than 3 months after today.\nExamples:\n\"Pre-approved $600k, need a 3-bed by February\" -> hot, 9.\n\"Thinking about selling next year, what is my house worth?\" -> warm, 5.\n\"just looking\" -> cold, 2.\nWrite draft_reply as a short, warm email (60-110 words) that uses their name, reflects what they asked for, and proposes one concrete next step (a call for hot, a couple of questions for warm, a helpful resource for cold). Do not invent listings, prices or facts."
+            }
+          ]
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "2deb4559-d3c7-4c90-adfa-ad3c67af75b7",
+      "name": "Claude",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.6,
+      "position": [512, 640],
+      "parameters": {
+        "model": { "__rl": true, "mode": "list", "value": "claude-sonnet-5", "cachedResultName": "Claude Sonnet 5" },
+        "options": { "maxTokensToSample": 1500 }
+      }
+    },
+    {
+      "id": "db6b3a04-5f5b-4bd5-a3c1-e81ac0c1d2d7",
+      "name": "Lead Schema",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [640, 640],
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"intent\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"buy\",\n        \"sell\",\n        \"rent\",\n        \"invest\",\n        \"other\"\n      ]\n    },\n    \"budget\": {\n      \"type\": \"string\",\n      \"description\": \"Budget or price range stated by the lead, or \\\"unknown\\\"\"\n    },\n    \"area\": {\n      \"type\": \"string\",\n      \"description\": \"Neighbourhood or area, or \\\"unknown\\\"\"\n    },\n    \"timeline\": {\n      \"type\": \"string\",\n      \"description\": \"When they want to move or act, or \\\"unknown\\\"\"\n    },\n    \"score\": {\n      \"type\": \"integer\",\n      \"minimum\": 1,\n      \"maximum\": 10\n    },\n    \"priority\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"hot\",\n        \"warm\",\n        \"cold\"\n      ]\n    },\n    \"reasoning\": {\n      \"type\": \"string\",\n      \"description\": \"One sentence on why this priority\"\n    },\n    \"draft_reply\": {\n      \"type\": \"string\",\n      \"description\": \"Short, friendly email reply to the lead, signed \\\"The Team\\\"\"\n    }\n  },\n  \"required\": [\n    \"intent\",\n    \"budget\",\n    \"area\",\n    \"timeline\",\n    \"score\",\n    \"priority\",\n    \"reasoning\",\n    \"draft_reply\"\n  ]\n}"
+      }
+    },
+    {
+      "id": "9dbda60c-fdc6-4aaf-bf40-1fa821be11e2",
+      "name": "Route by Priority",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [752, 256],
+      "parameters": {
+        "rules": {
+          "values": [
+            { "outputKey": "Hot", "conditions": { "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "loose" }, "conditions": [{ "leftValue": "={{ $json.output.priority }}", "operator": { "type": "string", "operation": "equals" }, "rightValue": "hot" }], "combinator": "and" } },
+            { "outputKey": "Warm", "conditions": { "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "loose" }, "conditions": [{ "leftValue": "={{ $json.output.priority }}", "operator": { "type": "string", "operation": "equals" }, "rightValue": "warm" }], "combinator": "and" } },
+            { "outputKey": "Cold", "conditions": { "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "loose" }, "conditions": [{ "leftValue": "={{ $json.output.priority }}", "operator": { "type": "string", "operation": "equals" }, "rightValue": "cold" }], "combinator": "and" } }
+          ]
+        },
+        "options": { "fallbackOutput": "extra", "renameFallbackOutput": "Needs review" }
+      }
+    },
+    {
+      "id": "3d1adf12-b251-4f61-b127-7e201c653b62",
+      "name": "Hot: Call Within 1 Hour",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [976, 0],
+      "parameters": { "mode": "manual", "includeOtherFields": true, "assignments": { "assignments": [{ "id": "hot-action", "name": "next_action", "value": "Call within 1 hour, then send the drafted reply", "type": "string" }] } }
+    },
+    {
+      "id": "a5b1b7e7-793d-440c-87eb-104ce5e13a6b",
+      "name": "Warm: Send Drafted Reply",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [976, 192],
+      "parameters": { "mode": "manual", "includeOtherFields": true, "assignments": { "assignments": [{ "id": "warm-action", "name": "next_action", "value": "Send the drafted reply today and follow up in 3 days", "type": "string" }] } }
+    },
+    {
+      "id": "410a5909-205e-4441-af3b-d04bf691e766",
+      "name": "Cold: Add to Nurture List",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [976, 384],
+      "parameters": { "mode": "manual", "includeOtherFields": true, "assignments": { "assignments": [{ "id": "cold-action", "name": "next_action", "value": "Add to monthly newsletter / nurture list", "type": "string" }] } }
+    },
+    {
+      "id": "78f24e48-333f-49e4-9399-4e9899532e24",
+      "name": "Fallback: Manual Review",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [976, 576],
+      "parameters": { "mode": "manual", "includeOtherFields": true, "assignments": { "assignments": [{ "id": "review-action", "name": "next_action", "value": "Manual review: AI could not classify this lead", "type": "string" }] } }
+    },
+    {
+      "id": "b55ecab9-86ce-4e30-8d4b-8a6f1100da8d",
+      "name": "Prepare Lead Record",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1248, 416],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            { "id": "r-name", "name": "lead_name", "value": "={{ $('Normalize Lead').item.json.lead_name }}", "type": "string" },
+            { "id": "r-email", "name": "lead_email", "value": "={{ $('Normalize Lead').item.json.lead_email }}", "type": "string" },
+            { "id": "r-message", "name": "message", "value": "={{ $('Normalize Lead').item.json.message }}", "type": "string" },
+            { "id": "r-intent", "name": "intent", "value": "={{ $json.output?.intent ?? \"other\" }}", "type": "string" },
+            { "id": "r-budget", "name": "budget", "value": "={{ $json.output?.budget ?? \"unknown\" }}", "type": "string" },
+            { "id": "r-area", "name": "area", "value": "={{ $json.output?.area ?? \"unknown\" }}", "type": "string" },
+            { "id": "r-timeline", "name": "timeline", "value": "={{ $json.output?.timeline ?? \"unknown\" }}", "type": "string" },
+            { "id": "r-score", "name": "score", "value": "={{ $json.output?.score ?? 0 }}", "type": "number" },
+            { "id": "r-priority", "name": "priority", "value": "={{ $json.output?.priority ?? \"review\" }}", "type": "string" },
+            { "id": "r-reasoning", "name": "reasoning", "value": "={{ $json.output?.reasoning ?? \"\" }}", "type": "string" },
+            { "id": "r-next", "name": "next_action", "value": "={{ $json.next_action }}", "type": "string" },
+            { "id": "r-reply", "name": "draft_reply", "value": "={{ $json.output?.draft_reply ?? \"\" }}", "type": "string" },
+            { "id": "r-source", "name": "source", "value": "={{ $('Normalize Lead').item.json.source }}", "type": "string" }
+          ]
+        }
+      }
+    },
+    {
+      "id": "bc6db820-8a56-4175-b1c8-e22d5c58ea93",
+      "name": "Eval Run?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [1472, 416],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [{ "leftValue": "={{ $json.source }}", "rightValue": "eval", "operator": { "type": "string", "operation": "equals" } }],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "e9780e83-f01f-4b4b-94c9-cf4508f967d1",
+      "name": "Save Lead to Table",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [1696, 560],
+      "parameters": {
+        "resource": "row",
+        "operation": "insert",
+        "dataTableId": { "__rl": true, "mode": "id", "value": "REPLACE_WITH_YOUR_DATA_TABLE_ID", "cachedResultName": "ai_lead_triage" },
+        "columns": { "mappingMode": "autoMapInputData", "value": null }
+      }
+    },
+    {
+      "id": "58a28640-4cfa-4919-9361-05b2a7538482",
+      "name": "From Form?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [1920, 560],
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [{ "leftValue": "={{ $('Prepare Lead Record').item.json.source }}", "rightValue": "form", "operator": { "type": "string", "operation": "equals" } }],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0bc2c148-320b-44fb-96ee-b003ebc2466e",
+      "name": "Show Triage Result",
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.6,
+      "position": [2176, 560],
+      "parameters": {
+        "operation": "completion",
+        "respondWith": "showText",
+        "responseText": "=<h2>Thanks, {{ $(\"Prepare Lead Record\").item.json.lead_name }}! We'll be in touch shortly.</h2><hr><p><b>Demo: what the agent sees</b></p><p><b>Priority:</b> {{ $(\"Prepare Lead Record\").item.json.priority.toUpperCase() }} ({{ $(\"Prepare Lead Record\").item.json.score }}/10)<br><b>Intent:</b> {{ $(\"Prepare Lead Record\").item.json.intent }} &middot; <b>Budget:</b> {{ $(\"Prepare Lead Record\").item.json.budget }} &middot; <b>Area:</b> {{ $(\"Prepare Lead Record\").item.json.area }} &middot; <b>Timeline:</b> {{ $(\"Prepare Lead Record\").item.json.timeline }}<br><b>Why:</b> {{ $(\"Prepare Lead Record\").item.json.reasoning }}<br><b>Next action:</b> {{ $(\"Prepare Lead Record\").item.json.next_action }}</p><p><b>Drafted reply:</b></p><p style=\"white-space:pre-wrap\">{{ $(\"Prepare Lead Record\").item.json.draft_reply }}</p>"
+      },
+      "webhookId": "4bb48937-8759-4b47-83e0-806202c4d8b8"
+    },
+    {
+      "id": "18c1ab47-3357-41a8-a76b-b650269a680a",
+      "name": "Respond with Result",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [2176, 320],
+      "parameters": { "respondWith": "json", "responseBody": "={{ JSON.stringify($('Prepare Lead Record').item.json) }}", "options": {} }
+    },
+    {
+      "id": "ad7a0368-8471-49fd-bc71-44e1ae6ce70c",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [800, 768],
+      "parameters": {
+        "content": "## AI Lead Triage (n8n + Claude)\nA lead fills in the form → Claude extracts intent, budget, area and timeline, scores the lead 1-10 and drafts a personal reply → the lead is routed hot / warm / cold → saved to the ai_lead_triage data table with a next action.\n\nSwap the form for a website webhook, and the data table for HubSpot, Follow Up Boss or Google Sheets, without touching the AI step.",
+        "color": 4
+      }
+    }
+  ],
+  "connections": {
+    "Lead Enquiry Form": { "main": [[{ "node": "Normalize Lead", "type": "main", "index": 0 }]] },
+    "Lead API": { "main": [[{ "node": "Normalize Lead", "type": "main", "index": 0 }]] },
+    "Normalize Lead": { "main": [[{ "node": "Qualify Lead with Claude", "type": "main", "index": 0 }]] },
+    "Qualify Lead with Claude": { "main": [[{ "node": "Route by Priority", "type": "main", "index": 0 }]] },
+    "Claude": { "ai_languageModel": [[{ "node": "Qualify Lead with Claude", "type": "ai_languageModel", "index": 0 }]] },
+    "Lead Schema": { "ai_outputParser": [[{ "node": "Qualify Lead with Claude", "type": "ai_outputParser", "index": 0 }]] },
+    "Route by Priority": {
+      "main": [
+        [{ "node": "Hot: Call Within 1 Hour", "type": "main", "index": 0 }],
+        [{ "node": "Warm: Send Drafted Reply", "type": "main", "index": 0 }],
+        [{ "node": "Cold: Add to Nurture List", "type": "main", "index": 0 }],
+        [{ "node": "Fallback: Manual Review", "type": "main", "index": 0 }]
+      ]
+    },
+    "Hot: Call Within 1 Hour": { "main": [[{ "node": "Prepare Lead Record", "type": "main", "index": 0 }]] },
+    "Warm: Send Drafted Reply": { "main": [[{ "node": "Prepare Lead Record", "type": "main", "index": 0 }]] },
+    "Cold: Add to Nurture List": { "main": [[{ "node": "Prepare Lead Record", "type": "main", "index": 0 }]] },
+    "Fallback: Manual Review": { "main": [[{ "node": "Prepare Lead Record", "type": "main", "index": 0 }]] },
+    "Prepare Lead Record": { "main": [[{ "node": "Eval Run?", "type": "main", "index": 0 }]] },
+    "Eval Run?": {
+      "main": [
+        [{ "node": "Respond with Result", "type": "main", "index": 0 }],
+        [{ "node": "Save Lead to Table", "type": "main", "index": 0 }]
+      ]
+    },
+    "Save Lead to Table": { "main": [[{ "node": "From Form?", "type": "main", "index": 0 }]] },
+    "From Form?": {
+      "main": [
+        [{ "node": "Show Triage Result", "type": "main", "index": 0 }],
+        [{ "node": "Respond with Result", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": { "executionOrder": "v1" }
+}
